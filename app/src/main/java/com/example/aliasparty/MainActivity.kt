@@ -368,6 +368,7 @@ fun SetupScreen(
     onStartGame: () -> Unit
 ) {
     LazyColumn(
+
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
