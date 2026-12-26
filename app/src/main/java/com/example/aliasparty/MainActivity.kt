@@ -264,8 +264,9 @@ fun AliasApp(allWords: List<WordItem>) {
         }
 
         "ROUND_SUMMARY" -> {
-            var editableAnswers by remember { mutableStateOf(roundAnswers) }
-            val delta = editableAnswers.sumOf { (_, ok) -> if (ok) 1 else if (penaltyForSkip) -1 else 0 }
+var editableAnswers by remember(roundAnswers) { mutableStateOf(roundAnswers) }
+val penaltyValue = if (penaltyForSkip) -1 else 0
+val delta: Int = editableAnswers.sumOf { (_, ok) -> if (ok) 1 else penaltyValue }
 
             Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
                 Text(
@@ -405,3 +406,195 @@ fun SetupScreen(
         }
 
         item {
+            Text("Категории слов", fontWeight = FontWeight.SemiBold)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WordCategory.values().take(2).forEach { cat ->
+                    FilterChip(
+                        selected = cat in selectedCategories,
+                        onClick = { onToggleCategory(cat) },
+                        label = { Text(cat.title) }
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WordCategory.values().drop(2).forEach { cat ->
+                    FilterChip(
+                        selected = cat in selectedCategories,
+                        onClick = { onToggleCategory(cat) },
+                        label = { Text(cat.title) }
+                    )
+                }
+            }
+        }
+
+        item {
+            Text("Время раунда (сек)", fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(30, 45, 60, 90).forEach { sec ->
+                    FilterChip(
+                        selected = roundSeconds == sec,
+                        onClick = { onRoundSecondsChange(sec) },
+                        label = { Text("$sec") }
+                    )
+                }
+            }
+        }
+
+        item {
+            Text("Очков для победы: $targetScore", fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(20, 30, 50, 75).forEach { pts ->
+                    FilterChip(
+                        selected = targetScore == pts,
+                        onClick = { onTargetScoreChange(pts) },
+                        label = { Text("$pts") }
+                    )
+                }
+            }
+        }
+
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = penaltyForSkip, onCheckedChange = onPenaltyChange)
+                Text("Штраф -1 балл за пропуск слова")
+            }
+        }
+
+        item {
+            Text(
+                if (gameMode == GameMode.TEAMS) "Команды:" else "Игроки:",
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        itemsIndexed(participants) { idx, item ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = item.name,
+                    onValueChange = { newName ->
+                        val copy = participants.toMutableList()
+                        copy[idx] = item.copy(name = newName)
+                        onParticipantsChange(copy)
+                    },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true
+                )
+                if (participants.size > 2) {
+                    TextButton(onClick = {
+                        onParticipantsChange(participants.filterIndexed { i, _ -> i != idx })
+                    }) { Text("✕") }
+                }
+            }
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    val prefix = if (gameMode == GameMode.TEAMS) "Команда" else "Игрок"
+                    onParticipantsChange(participants + PlayerOrTeam("$prefix ${participants.size + 1}"))
+                }) {
+                    Text("+ Добавить")
+                }
+                Button(
+                    onClick = onStartGame,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Начать игру")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PlayingScreen(
+    word: WordItem,
+    initialSeconds: Int,
+    onGuessed: () -> Unit,
+    onSkip: () -> Unit,
+    onTimeUp: () -> Unit
+) {
+    var timeLeft by remember(initialSeconds) { mutableIntStateOf(initialSeconds) }
+    val currentOnTimeUp by rememberUpdatedState(onTimeUp)
+
+    LaunchedEffect(initialSeconds) {
+        timeLeft = initialSeconds
+        while (timeLeft > 0) {
+            delay(1000L)
+            timeLeft--
+            if (timeLeft in 1..5) {
+                playTickSound()
+            }
+        }
+        currentOnTimeUp()
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "Осталось: $timeLeft сек",
+            fontSize = 26.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (timeLeft <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+        )
+
+        Card(
+            modifier = Modifier.fillMaxWidth().height(220.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(16.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = word.category.title.uppercase(),
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = word.text,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            OutlinedButton(
+                onClick = onSkip,
+                modifier = Modifier.weight(1f).height(64.dp)
+            ) {
+                Text("Пропустить", fontSize = 18.sp)
+            }
+            Button(
+                onClick = onGuessed,
+                modifier = Modifier.weight(1f).height(64.dp)
+            ) {
+                Text("Угадано!", fontSize = 18.sp)
+            }
+        }
+    }
+}
+
+private fun playTickSound() {
+    try {
+        ToneGenerator(AudioManager.STREAM_ALARM, 70).startTone(ToneGenerator.TONE_PROP_BEEP, 80)
+    } catch (_: Exception) { }
+}
+
+private fun triggerEndRoundFeedback(context: Context) {
+    try {
+        ToneGenerator(AudioManager.STREAM_ALARM, 100).startTone(ToneGenerator.TONE_PROP_BEEP2, 500)
+        val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        vibrator?.vibrate(VibrationEffect.createOneShot(400, VibrationEffect.DEFAULT_AMPLITUDE))
+    } catch (_: Exception) { }
+}
