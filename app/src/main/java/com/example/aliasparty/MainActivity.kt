@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
             listOf(WordItem("Слова не распознаны в words.xlsx", WordCategory.CONCEPTS, false))
         }
     }
+}
 
 @Composable
 fun AliasApp(allWords: List<WordItem>) {
