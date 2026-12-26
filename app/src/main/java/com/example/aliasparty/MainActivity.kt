@@ -315,8 +315,7 @@ fun AliasApp(allWords: List<WordItem>) {
                             screen = "READY"
                         }
                     },
-
-                    },
+                    
                     modifier = Modifier.fillMaxWidth().height(54.dp)
                 ) {
                     Text("Продолжить", fontSize = 18.sp)
