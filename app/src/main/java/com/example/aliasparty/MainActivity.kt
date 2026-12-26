@@ -21,8 +21,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import org.apache.poi.ss.usermodel.DataFormatter
-import org.apache.poi.xssf.usermodel.XSSFWorkbook
+import org.w3c.dom.Element
+import java.util.zip.ZipInputStream
+import javax.xml.parsers.DocumentBuilderFactory
 
 enum class WordCategory(val title: String) {
     PLACES("Места"),
@@ -65,31 +66,63 @@ class MainActivity : ComponentActivity() {
     private fun loadWordsFromXlsx(context: Context): List<WordItem> {
         val result = mutableListOf<WordItem>()
         try {
-            context.assets.open("words.xlsx").use { input ->
-                val workbook = XSSFWorkbook(input)
-                val sheet = workbook.getSheetAt(0)
-                val formatter = DataFormatter()
-                val mapping = listOf(
-                    0 to (WordCategory.PLACES to false),
-                    1 to (WordCategory.NAMES to false),
-                    2 to (WordCategory.OBJECTS to false),
-                    3 to (WordCategory.CONCEPTS to false),
-                    4 to (WordCategory.PLACES to true),
-                    5 to (WordCategory.NAMES to true),
-                    6 to (WordCategory.OBJECTS to true),
-                    7 to (WordCategory.CONCEPTS to true)
-                )
-                for (rowIdx in 2..sheet.lastRowNum) {
-                    val row = sheet.getRow(rowIdx) ?: continue
-                    mapping.forEach { (colIdx, meta) ->
-                        val cell = row.getCell(colIdx)
-                        val word = formatter.formatCellValue(cell).trim()
-                        if (word.isNotBlank() && word != "театр") {
-                            result.add(WordItem(word, meta.first, meta.second))
+            val sharedStrings = mutableListOf<String>()
+            var sheetBytes: ByteArray? = null
+
+            context.assets.open("words.xlsx").use { raw ->
+                ZipInputStream(raw).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        when (entry.name) {
+                            "xl/sharedStrings.xml" -> {
+                                val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(zip)
+                                val siNodes = doc.getElementsByTagName("si")
+                                for (i in 0 until siNodes.length) {
+                                    sharedStrings.add(siNodes.item(i).textContent.trim())
+                                }
+                            }
+                            "xl/worksheets/sheet1.xml" -> {
+                                sheetBytes = zip.readBytes()
+                            }
                         }
+                        entry = zip.nextEntry
                     }
                 }
-                workbook.close()
+            }
+
+            val bytes = sheetBytes ?: return emptyList()
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(bytes.inputStream())
+            val rows = doc.getElementsByTagName("row")
+            val mapping = mapOf(
+                'A' to (WordCategory.PLACES to false),
+                'B' to (WordCategory.NAMES to false),
+                'C' to (WordCategory.OBJECTS to false),
+                'D' to (WordCategory.CONCEPTS to false),
+                'E' to (WordCategory.PLACES to true),
+                'F' to (WordCategory.NAMES to true),
+                'G' to (WordCategory.OBJECTS to true),
+                'H' to (WordCategory.CONCEPTS to true)
+            )
+
+            for (r in 2 until rows.length) {
+                val rowEl = rows.item(r) as? Element ?: continue
+                val cells = rowEl.getElementsByTagName("c")
+                for (c in 0 until cells.length) {
+                    val cellEl = cells.item(c) as? Element ?: continue
+                    val ref = cellEl.getAttribute("r")
+                    val colChar = ref.firstOrNull { it.isLetter() } ?: continue
+                    val meta = mapping[colChar] ?: continue
+                    val type = cellEl.getAttribute("t")
+                    val vText = cellEl.getElementsByTagName("v").item(0)?.textContent?.trim() ?: ""
+                    val word = if (type == "s") {
+                        vText.toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: ""
+                    } else {
+                        cellEl.textContent.trim()
+                    }
+                    if (word.isNotBlank() && word != "театр") {
+                        result.add(WordItem(word, meta.first, meta.second))
+                    }
+                }
             }
         } catch (e: Exception) {
             e.printStackTrace()
