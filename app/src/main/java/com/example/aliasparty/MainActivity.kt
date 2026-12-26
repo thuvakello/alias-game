@@ -304,7 +304,7 @@ fun AliasApp(allWords: List<WordItem>) {
                     onClick = {
                         val updatedList = participants.toMutableList()
                         val cur = updatedList[currentTurnIndex]
-                        updatedList[currentTurnIndex] = cur.copy(score = (cur.score + delta).coerceAtLeast(0))
+                            updatedList[currentTurnIndex] = cur.copy(score = (cur.score + delta.toInt()).coerceAtLeast(0))
                         participants = updatedList
 
                         val winner = participants.firstOrNull { it.score >= targetScore }
