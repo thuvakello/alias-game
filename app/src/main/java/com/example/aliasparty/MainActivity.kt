@@ -63,94 +63,93 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-private fun loadWordsFromXlsx(context: Context): List<WordItem> {
-    val result = mutableListOf<WordItem>()
-    try {
-        var sharedStringsBytes: ByteArray? = null
-        val sheetsBytes = mutableListOf<ByteArray>()
+    private fun loadWordsFromXlsx(context: Context): List<WordItem> {
+        val result = mutableListOf<WordItem>()
+        try {
+            var sharedStringsBytes: ByteArray? = null
+            val sheetsBytes = mutableListOf<ByteArray>()
 
-        context.assets.open("words.xlsx").use { raw ->
-            ZipInputStream(raw).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    val name = entry.name
-                    when {
-                        name == "xl/sharedStrings.xml" -> sharedStringsBytes = zip.readBytes()
-                        name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml") -> {
-                            sheetsBytes.add(zip.readBytes())
+            context.assets.open("words.xlsx").use { raw ->
+                ZipInputStream(raw).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        val name = entry.name
+                        when {
+                            name == "xl/sharedStrings.xml" -> sharedStringsBytes = zip.readBytes()
+                            name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml") -> {
+                                sheetsBytes.add(zip.readBytes())
+                            }
                         }
-                    }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
-                }
-            }
-        }
-
-        val factory = DocumentBuilderFactory.newInstance()
-        val sharedStrings = mutableListOf<String>()
-
-        sharedStringsBytes?.let { bytes ->
-            val doc = factory.newDocumentBuilder().parse(bytes.inputStream())
-            val siNodes = doc.getElementsByTagName("si")
-            for (i in 0 until siNodes.length) {
-                sharedStrings.add(siNodes.item(i).textContent.trim())
-            }
-        }
-
-        val mapping = mapOf(
-            'A' to (WordCategory.PLACES to false),
-            'B' to (WordCategory.NAMES to false),
-            'C' to (WordCategory.OBJECTS to false),
-            'D' to (WordCategory.CONCEPTS to false),
-            'E' to (WordCategory.PLACES to true),
-            'F' to (WordCategory.NAMES to true),
-            'G' to (WordCategory.OBJECTS to true),
-            'H' to (WordCategory.CONCEPTS to true)
-        )
-
-        for (bytes in sheetsBytes) {
-            val doc = factory.newDocumentBuilder().parse(bytes.inputStream())
-            val rows = doc.getElementsByTagName("row")
-            for (r in 2 until rows.length) {
-                val rowEl = rows.item(r) as? Element ?: continue
-                val cells = rowEl.getElementsByTagName("c")
-                for (c in 0 until cells.length) {
-                    val cellEl = cells.item(c) as? Element ?: continue
-                    val ref = cellEl.getAttribute("r")
-                    val colChar = ref.firstOrNull { it.isLetter() } ?: continue
-                    val meta = mapping[colChar] ?: continue
-                    val type = cellEl.getAttribute("t")
-                    val word = when (type) {
-                        "s" -> {
-                            val idx = cellEl.getElementsByTagName("v").item(0)?.textContent?.trim()?.toIntOrNull()
-                            idx?.let { sharedStrings.getOrNull(it) } ?: ""
-                        }
-                        "inlineStr" -> cellEl.getElementsByTagName("is").item(0)?.textContent?.trim() ?: ""
-                        else -> cellEl.getElementsByTagName("v").item(0)?.textContent?.trim()
-                            ?: cellEl.textContent.trim()
-                    }
-                    if (
-                        word.isNotBlank() &&
-                        word != "театр" &&
-                        !word.startsWith("Место") &&
-                        !word.startsWith("Имя") &&
-                        !word.startsWith("Предмет") &&
-                        !word.startsWith("Понятие")
-                    ) {
-                        result.add(WordItem(word, meta.first, meta.second))
+                        zip.closeEntry()
+                        entry = zip.nextEntry
                     }
                 }
             }
-        }
-    } catch (e: Exception) {
-        return listOf(WordItem("Ошибка чтения: ${e.message}", WordCategory.CONCEPTS, false))
-    }
-    return result.ifEmpty {
-        listOf(WordItem("Слова не распознаны в words.xlsx", WordCategory.CONCEPTS, false))
-    }
-}
-}
 
+            val factory = DocumentBuilderFactory.newInstance()
+            val sharedStrings = mutableListOf<String>()
+
+            sharedStringsBytes?.let { bytes ->
+                val doc = factory.newDocumentBuilder().parse(bytes.inputStream())
+                val siNodes = doc.getElementsByTagName("si")
+                for (i in 0 until siNodes.length) {
+                    sharedStrings.add(siNodes.item(i).textContent.trim())
+                }
+            }
+
+            val mapping = mapOf(
+                'A' to (WordCategory.PLACES to false),
+                'B' to (WordCategory.NAMES to false),
+                'C' to (WordCategory.OBJECTS to false),
+                'D' to (WordCategory.CONCEPTS to false),
+                'E' to (WordCategory.PLACES to true),
+                'F' to (WordCategory.NAMES to true),
+                'G' to (WordCategory.OBJECTS to true),
+                'H' to (WordCategory.CONCEPTS to true)
+            )
+
+            for (bytes in sheetsBytes) {
+                val doc = factory.newDocumentBuilder().parse(bytes.inputStream())
+                val rows = doc.getElementsByTagName("row")
+                for (r in 2 until rows.length) {
+                    val rowEl = rows.item(r) as? Element ?: continue
+                    val cells = rowEl.getElementsByTagName("c")
+                    for (c in 0 until cells.length) {
+                        val cellEl = cells.item(c) as? Element ?: continue
+                        val ref = cellEl.getAttribute("r")
+                        val colChar = ref.firstOrNull { it.isLetter() } ?: continue
+                        val meta = mapping[colChar] ?: continue
+                        val type = cellEl.getAttribute("t")
+                        val word = when (type) {
+                            "s" -> {
+                                val idx = cellEl.getElementsByTagName("v").item(0)?.textContent?.trim()?.toIntOrNull()
+                                idx?.let { sharedStrings.getOrNull(it) } ?: ""
+                            }
+                            "inlineStr" -> cellEl.getElementsByTagName("is").item(0)?.textContent?.trim() ?: ""
+                            else -> cellEl.getElementsByTagName("v").item(0)?.textContent?.trim()
+                                ?: cellEl.textContent.trim()
+                        }
+                        if (
+                            word.isNotBlank() &&
+                            word != "театр" &&
+                            !word.startsWith("Место") &&
+                            !word.startsWith("Имя") &&
+                            !word.startsWith("Предмет") &&
+                            !word.startsWith("Понятие")
+                        ) {
+                            result.add(WordItem(word, meta.first, meta.second))
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            return listOf(WordItem("Ошибка чтения: ${e.message}", WordCategory.CONCEPTS, false))
+        }
+        return result.ifEmpty {
+            listOf(WordItem("Слова не распознаны в words.xlsx", WordCategory.CONCEPTS, false))
+        }
+    }
+}
 @Composable
 fun AliasApp(allWords: List<WordItem>) {
     var screen by remember { mutableStateOf("SETUP") }
@@ -179,6 +178,7 @@ fun AliasApp(allWords: List<WordItem>) {
         }.shuffled()
         deckIndex = 0
     }
+
     when (screen) {
         "SETUP" -> SetupScreen(
             totalWordsLoaded = allWords.size,
@@ -267,10 +267,12 @@ fun AliasApp(allWords: List<WordItem>) {
                 word = currentWord,
                 initialSeconds = roundSeconds,
                 onGuessed = {
+                    playGuessedSound()
                     roundAnswers = roundAnswers + (currentWord to true)
                     deckIndex++
                 },
                 onSkip = {
+                    playSkipSound()
                     roundAnswers = roundAnswers + (currentWord to false)
                     deckIndex++
                 },
@@ -280,11 +282,10 @@ fun AliasApp(allWords: List<WordItem>) {
                 }
             )
         }
-
         "ROUND_SUMMARY" -> {
-var editableAnswers by remember(roundAnswers) { mutableStateOf(roundAnswers) }
-val penaltyValue = if (penaltyForSkip) -1 else 0
-val delta: Int = editableAnswers.sumOf { (_, ok) -> if (ok) 1 else penaltyValue }
+            var editableAnswers by remember(roundAnswers) { mutableStateOf(roundAnswers) }
+            val penaltyValue = if (penaltyForSkip) -1 else 0
+            val delta: Int = editableAnswers.sumOf { (_, ok) -> if (ok) 1 else penaltyValue }
 
             Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
                 Text(
@@ -323,7 +324,7 @@ val delta: Int = editableAnswers.sumOf { (_, ok) -> if (ok) 1 else penaltyValue 
                     onClick = {
                         val updatedList = participants.toMutableList()
                         val cur = updatedList[currentTurnIndex]
-                            updatedList[currentTurnIndex] = cur.copy(score = (cur.score + delta.toInt()).coerceAtLeast(0))
+                        updatedList[currentTurnIndex] = cur.copy(score = (cur.score + delta.toInt()).coerceAtLeast(0))
                         participants = updatedList
 
                         val winner = participants.firstOrNull { it.score >= targetScore }
@@ -334,7 +335,6 @@ val delta: Int = editableAnswers.sumOf { (_, ok) -> if (ok) 1 else penaltyValue 
                             screen = "READY"
                         }
                     },
-                    
                     modifier = Modifier.fillMaxWidth().height(54.dp)
                 ) {
                     Text("Продолжить", fontSize = 18.sp)
@@ -388,7 +388,6 @@ fun SetupScreen(
     onStartGame: () -> Unit
 ) {
     LazyColumn(
-
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -422,7 +421,6 @@ fun SetupScreen(
                 }
             }
         }
-
         item {
             Text("Категории слов", fontWeight = FontWeight.SemiBold)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -606,6 +604,18 @@ fun PlayingScreen(
 private fun playTickSound() {
     try {
         ToneGenerator(AudioManager.STREAM_ALARM, 70).startTone(ToneGenerator.TONE_PROP_BEEP, 80)
+    } catch (_: Exception) { }
+}
+
+private fun playGuessedSound() {
+    try {
+        ToneGenerator(AudioManager.STREAM_MUSIC, 85).startTone(ToneGenerator.TONE_PROP_ACK, 150)
+    } catch (_: Exception) { }
+}
+
+private fun playSkipSound() {
+    try {
+        ToneGenerator(AudioManager.STREAM_MUSIC, 85).startTone(ToneGenerator.TONE_PROP_NACK, 180)
     } catch (_: Exception) { }
 }
 
