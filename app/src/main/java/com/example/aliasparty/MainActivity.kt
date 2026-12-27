@@ -871,3 +871,141 @@ fun PlayingScreen(
 ) {
     var timeLeft by remember(initialSeconds) { mutableIntStateOf(initialSeconds) }
     var userPaused by remember { mutableStateOf(false) }
+    val effectivePaused = userPaused || forcePause
+    val currentOnTimeUp by rememberUpdatedState(onTimeUp)
+
+    LaunchedEffect(initialSeconds) {
+        timeLeft = initialSeconds
+    }
+
+    LaunchedEffect(effectivePaused) {
+        while (timeLeft > 0 && !effectivePaused) {
+            delay(1000L)
+            if (!effectivePaused) {
+                timeLeft--
+                if (timeLeft in 1..5) {
+                    playTickSound()
+                }
+                if (timeLeft == 0) {
+                    currentOnTimeUp()
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(20.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(onClick = onBackClick) {
+                Text("← Выйти")
+            }
+            OutlinedButton(onClick = { userPaused = !userPaused }) {
+                Text(if (effectivePaused) "▶ Далее" else "⏸ Пауза", fontSize = 15.sp)
+            }
+        }
+
+        Text(
+            text = if (effectivePaused) "ПАУЗА ($timeLeft сек)" else "Осталось: $timeLeft сек",
+            fontSize = 26.sp,
+            fontWeight = FontWeight.Bold,
+            color = when {
+                effectivePaused -> MaterialTheme.colorScheme.tertiary
+                timeLeft <= 5 -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.primary
+            }
+        )
+
+        Card(
+            modifier = Modifier.fillMaxWidth().height(220.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(16.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (effectivePaused) {
+                    Text(
+                        text = "ИГРА НА ПАУЗЕ",
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Слово скрыто, чтобы никто не подглядел",
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                } else {
+                    Text(
+                        text = word.category.title.uppercase(),
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = word.text,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            OutlinedButton(
+                onClick = onSkip,
+                enabled = !effectivePaused,
+                modifier = Modifier.weight(1f).height(64.dp)
+            ) {
+                Text("Пропустить", fontSize = 18.sp, maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = onGuessed,
+                enabled = !effectivePaused,
+                modifier = Modifier.weight(1f).height(64.dp)
+            ) {
+                Text("Угадано!", fontSize = 18.sp)
+            }
+        }
+    }
+}
+
+private fun playTickSound() {
+    try {
+        ToneGenerator(AudioManager.STREAM_ALARM, 70).startTone(ToneGenerator.TONE_PROP_BEEP, 80)
+    } catch (_: Exception) { }
+}
+
+private fun playGuessedSound() {
+    try {
+        ToneGenerator(AudioManager.STREAM_MUSIC, 85).startTone(ToneGenerator.TONE_PROP_ACK, 150)
+    } catch (_: Exception) { }
+}
+
+private fun playSkipSound() {
+    try {
+        ToneGenerator(AudioManager.STREAM_MUSIC, 85).startTone(ToneGenerator.TONE_PROP_NACK, 180)
+    } catch (_: Exception) { }
+}
+
+private fun triggerEndRoundFeedback(context: Context) {
+    try {
+        ToneGenerator(AudioManager.STREAM_ALARM, 100).startTone(ToneGenerator.TONE_PROP_BEEP2, 500)
+        val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        vibrator?.vibrate(VibrationEffect.createOneShot(400, VibrationEffect.DEFAULT_AMPLITUDE))
+    } catch (_: Exception) { }
+}
