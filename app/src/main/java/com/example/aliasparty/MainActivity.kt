@@ -7,9 +7,11 @@ import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,7 +23,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
 import org.w3c.dom.Element
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -50,14 +57,112 @@ enum class Difficulty(val title: String) {
 
 data class PlayerOrTeam(val name: String, val score: Int = 0)
 
+data class GameHistoryRecord(
+    val id: Long,
+    val date: String,
+    val mode: String,
+    val difficulty: String,
+    val targetScore: Int,
+    val results: List<PlayerOrTeam>
+)
+
+object HistoryStorage {
+    private const val PREFS_NAME = "alias_game_history_prefs"
+    private const val KEY_HISTORY = "history_json"
+
+    fun loadHistory(context: Context): List<GameHistoryRecord> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<GameHistoryRecord>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val resArr = obj.getJSONArray("results")
+                val players = mutableListOf<PlayerOrTeam>()
+                for (j in 0 until resArr.length()) {
+                    val pObj = resArr.getJSONObject(j)
+                    players.add(PlayerOrTeam(pObj.getString("name"), pObj.getInt("score")))
+                }
+                list.add(
+                    GameHistoryRecord(
+                        id = obj.getLong("id"),
+                        date = obj.getString("date"),
+                        mode = obj.getString("mode"),
+                        difficulty = obj.getString("difficulty"),
+                        targetScore = obj.getInt("targetScore"),
+                        results = players
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveRecord(context: Context, record: GameHistoryRecord): List<GameHistoryRecord> {
+        val updated = listOf(record) + loadHistory(context)
+        saveAll(context, updated)
+        return updated
+    }
+
+    fun deleteRecord(context: Context, id: Long): List<GameHistoryRecord> {
+        val updated = loadHistory(context).filterNot { it.id == id }
+        saveAll(context, updated)
+        return updated
+    }
+
+    fun clearAll(context: Context): List<GameHistoryRecord> {
+        saveAll(context, emptyList())
+        return emptyList()
+    }
+
+    private fun saveAll(context: Context, list: List<GameHistoryRecord>) {
+        val arr = JSONArray()
+        list.forEach { rec ->
+            val obj = JSONObject()
+            obj.put("id", rec.id)
+            obj.put("date", rec.date)
+            obj.put("mode", rec.mode)
+            obj.put("difficulty", rec.difficulty)
+            obj.put("targetScore", rec.targetScore)
+            val resArr = JSONArray()
+            rec.results.forEach { p ->
+                val pObj = JSONObject()
+                pObj.put("name", p.name)
+                pObj.put("score", p.score)
+                resArr.put(pObj)
+            }
+            obj.put("results", resArr)
+            arr.put(obj)
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_HISTORY, arr.toString())
+            .apply()
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val loadedWords = loadWordsFromXlsx(this)
+        val prefs = getSharedPreferences("alias_game_history_prefs", Context.MODE_PRIVATE)
         setContent {
-            MaterialTheme {
+            var isDarkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", false)) }
+            MaterialTheme(
+                colorScheme = if (isDarkTheme) darkColorScheme() else lightColorScheme()
+            ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    AliasApp(allWords = loadedWords)
+                    AliasApp(
+                        allWords = loadedWords,
+                        isDarkTheme = isDarkTheme,
+                        onToggleTheme = {
+                            isDarkTheme = !isDarkTheme
+                            prefs.edit().putBoolean("dark_theme", isDarkTheme).apply()
+                        }
+                    )
                 }
             }
         }
@@ -151,24 +256,31 @@ class MainActivity : ComponentActivity() {
     }
 }
 @Composable
-fun AliasApp(allWords: List<WordItem>) {
+fun AliasApp(
+    allWords: List<WordItem>,
+    isDarkTheme: Boolean,
+    onToggleTheme: () -> Unit
+) {
+    val context = LocalContext.current
     var screen by remember { mutableStateOf("SETUP") }
     var gameMode by remember { mutableStateOf(GameMode.TEAMS) }
     var difficulty by remember { mutableStateOf(Difficulty.EASY) }
     var selectedCategories by remember { mutableStateOf(WordCategory.values().toSet()) }
-    var roundSeconds by remember { mutableStateOf(60) }
-    var targetScore by remember { mutableStateOf(30) }
+    var roundSeconds by remember { mutableIntStateOf(60) }
+    var targetScore by remember { mutableIntStateOf(30) }
     var penaltyForSkip by remember { mutableStateOf(true) }
 
     var participants by remember {
         mutableStateOf(listOf(PlayerOrTeam("Команда 1"), PlayerOrTeam("Команда 2")))
     }
-    var currentTurnIndex by remember { mutableStateOf(0) }
+    var currentTurnIndex by remember { mutableIntStateOf(0) }
     var deck by remember { mutableStateOf(emptyList<WordItem>()) }
-    var deckIndex by remember { mutableStateOf(0) }
+    var deckIndex by remember { mutableIntStateOf(0) }
     var roundAnswers by remember { mutableStateOf(emptyList<Pair<WordItem, Boolean>>()) }
 
-    val context = LocalContext.current
+    var historyList by remember { mutableStateOf(HistoryStorage.loadHistory(context)) }
+    var isCurrentGameSaved by remember { mutableStateOf(false) }
+    var showExitDialog by remember { mutableStateOf(false) }
 
     fun prepareDeck() {
         deck = allWords.filter { item ->
@@ -179,9 +291,54 @@ fun AliasApp(allWords: List<WordItem>) {
         deckIndex = 0
     }
 
+    fun saveCurrentGameToHistory() {
+        if (isCurrentGameSaved) return
+        val sdf = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+        val record = GameHistoryRecord(
+            id = System.currentTimeMillis(),
+            date = sdf.format(Date()),
+            mode = gameMode.title,
+            difficulty = difficulty.title,
+            targetScore = targetScore,
+            results = participants.sortedByDescending { it.score }
+        )
+        historyList = HistoryStorage.saveRecord(context, record)
+        isCurrentGameSaved = true
+    }
+
+    if (showExitDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitDialog = false },
+            title = { Text("Выйти в настройки?") },
+            text = { Text("Текущий прогресс раунда или несохранённой игры будет потерян.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExitDialog = false
+                        screen = "SETUP"
+                    }
+                ) {
+                    Text("Выйти")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitDialog = false }) {
+                    Text("Остаться")
+                }
+            }
+        )
+    }
+
     when (screen) {
         "SETUP" -> SetupScreen(
             totalWordsLoaded = allWords.size,
+            historyCount = historyList.size,
+            isDarkTheme = isDarkTheme,
+            onToggleTheme = onToggleTheme,
+            onOpenHistory = {
+                historyList = HistoryStorage.loadHistory(context)
+                screen = "HISTORY"
+            },
             gameMode = gameMode,
             onModeChange = {
                 gameMode = it
@@ -210,25 +367,68 @@ fun AliasApp(allWords: List<WordItem>) {
             participants = participants,
             onParticipantsChange = { participants = it },
             onStartGame = {
+                participants = participants.map { it.copy(score = 0) }
+                isCurrentGameSaved = false
                 prepareDeck()
                 currentTurnIndex = 0
                 screen = "READY"
             }
         )
 
+        "HISTORY" -> {
+            BackHandler { screen = "SETUP" }
+            HistoryScreen(
+                records = historyList,
+                onBack = { screen = "SETUP" },
+                onDeleteRecord = { id ->
+                    historyList = HistoryStorage.deleteRecord(context, id)
+                },
+                onClearAll = {
+                    historyList = HistoryStorage.clearAll(context)
+                }
+            )
+        }
+
         "READY" -> {
+            val hasPoints = participants.any { it.score > 0 }
+            val handleBack = {
+                if (hasPoints && !isCurrentGameSaved) {
+                    showExitDialog = true
+                } else {
+                    screen = "SETUP"
+                }
+            }
+            BackHandler { handleBack() }
+
             val active = participants[currentTurnIndex]
             Column(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
+                modifier = Modifier.fillMaxSize().padding(20.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("Счёт игры", style = MaterialTheme.typography.headlineSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(onClick = handleBack) {
+                        Text("← Настройки")
+                    }
+                    if (hasPoints) {
+                        TextButton(onClick = { screen = "WINNER" }) {
+                            Text("Завершить игру")
+                        }
+                    }
+                }
+
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Счёт игры", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(8.dp))
                     participants.forEach {
                         Text("${it.name}: ${it.score} / $targetScore", fontSize = 18.sp)
                     }
                 }
+
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = if (gameMode == GameMode.TEAMS) "Ход команды:" else "Объясняет игрок:",
@@ -248,6 +448,7 @@ fun AliasApp(allWords: List<WordItem>) {
                         )
                     }
                 }
+
                 Button(
                     onClick = {
                         roundAnswers = emptyList()
@@ -259,13 +460,15 @@ fun AliasApp(allWords: List<WordItem>) {
                 }
             }
         }
-
         "PLAYING" -> {
+            BackHandler { showExitDialog = true }
             if (deck.isEmpty()) prepareDeck()
             val currentWord = deck[deckIndex % deck.size]
             PlayingScreen(
                 word = currentWord,
                 initialSeconds = roundSeconds,
+                forcePause = showExitDialog,
+                onBackClick = { showExitDialog = true },
                 onGuessed = {
                     playGuessedSound()
                     roundAnswers = roundAnswers + (currentWord to true)
@@ -282,12 +485,24 @@ fun AliasApp(allWords: List<WordItem>) {
                 }
             )
         }
+
         "ROUND_SUMMARY" -> {
+            BackHandler { screen = "READY" }
             var editableAnswers by remember(roundAnswers) { mutableStateOf(roundAnswers) }
             val penaltyValue = if (penaltyForSkip) -1 else 0
-            val delta: Int = editableAnswers.sumOf { (_, ok) -> if (ok) 1 else penaltyValue }
+            val delta: Int = editableAnswers.fold(0) { acc, (_, ok) -> acc + (if (ok) 1 else penaltyValue) }
 
             Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(onClick = { screen = "READY" }) {
+                        Text("← Отменить раунд")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 Text(
                     "Итоги раунда (${participants[currentTurnIndex].name}): ${if (delta >= 0) "+$delta" else "$delta"}",
                     style = MaterialTheme.typography.titleLarge,
@@ -343,34 +558,68 @@ fun AliasApp(allWords: List<WordItem>) {
         }
 
         "WINNER" -> {
+            BackHandler { screen = "SETUP" }
             val sorted = participants.sortedByDescending { it.score }
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("Победитель!", style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    sorted.first().name,
-                    fontSize = 36.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(vertical = 12.dp)
-                )
-                sorted.forEach {
-                    Text("${it.name}: ${it.score} очков", fontSize = 20.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    OutlinedButton(onClick = { screen = "SETUP" }) {
+                        Text("← В настройки")
+                    }
                 }
-                Spacer(Modifier.height(24.dp))
-                Button(onClick = { screen = "SETUP" }) {
-                    Text("Новая игра")
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Победитель!", style = MaterialTheme.typography.headlineMedium)
+                    Text(
+                        sorted.first().name,
+                        fontSize = 36.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                    sorted.forEachIndexed { index, player ->
+                        val medal = if (index == 0) "🏆 " else ""
+                        Text("$medal${player.name}: ${player.score} очков", fontSize = 20.sp)
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { saveCurrentGameToHistory() },
+                        enabled = !isCurrentGameSaved,
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) {
+                        Text(
+                            if (isCurrentGameSaved) "✓ Сохранено в историю" else "Сохранить счёт в историю",
+                            fontSize = 17.sp
+                        )
+                    }
+                    Button(
+                        onClick = { screen = "SETUP" },
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) {
+                        Text("Новая игра", fontSize = 18.sp)
+                    }
                 }
             }
         }
     }
 }
-
 @Composable
 fun SetupScreen(
     totalWordsLoaded: Int,
+    historyCount: Int,
+    isDarkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenHistory: () -> Unit,
     gameMode: GameMode,
     onModeChange: (GameMode) -> Unit,
     difficulty: Difficulty,
@@ -392,8 +641,24 @@ fun SetupScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Настройки игры", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text("Загружено слов из таблицы: $totalWordsLoaded", fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Настройки игры", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("Слов в словаре: $totalWordsLoaded", fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = onToggleTheme) {
+                        Text(if (isDarkTheme) "☀️" else "🌙", fontSize = 16.sp)
+                    }
+                    OutlinedButton(onClick = onOpenHistory) {
+                        Text("История ($historyCount)")
+                    }
+                }
+            }
         }
 
         item {
@@ -421,6 +686,7 @@ fun SetupScreen(
                 }
             }
         }
+
         item {
             Text("Категории слов", fontWeight = FontWeight.SemiBold)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -523,106 +789,85 @@ fun SetupScreen(
 }
 
 @Composable
+fun HistoryScreen(
+    records: List<GameHistoryRecord>,
+    onBack: () -> Unit,
+    onDeleteRecord: (Long) -> Unit,
+    onClearAll: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(onClick = onBack) {
+                Text("← Назад")
+            }
+            if (records.isNotEmpty()) {
+                TextButton(onClick = onClearAll) {
+                    Text("Очистить всё", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("История игр", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+
+        if (records.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "История пока пуста.\nЗавершите партию и нажмите «Сохранить счёт в историю».",
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(records, key = { it.id }) { rec ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(rec.date, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                TextButton(onClick = { onDeleteRecord(rec.id) }) {
+                                    Text("Удалить", fontSize = 13.sp)
+                                }
+                            }
+                            Text(
+                                "Режим: ${rec.mode} • ${rec.difficulty} (до ${rec.targetScore} очков)",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            rec.results.forEachIndexed { idx, p ->
+                                val prefix = if (idx == 0) "🏆 " else "   "
+                                Text("$prefix${p.name}: ${p.score} очков", fontSize = 16.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun PlayingScreen(
     word: WordItem,
     initialSeconds: Int,
+    forcePause: Boolean = false,
+    onBackClick: () -> Unit,
     onGuessed: () -> Unit,
     onSkip: () -> Unit,
     onTimeUp: () -> Unit
 ) {
     var timeLeft by remember(initialSeconds) { mutableIntStateOf(initialSeconds) }
-    val currentOnTimeUp by rememberUpdatedState(onTimeUp)
-
-    LaunchedEffect(initialSeconds) {
-        timeLeft = initialSeconds
-        while (timeLeft > 0) {
-            delay(1000L)
-            timeLeft--
-            if (timeLeft in 1..5) {
-                playTickSound()
-            }
-        }
-        currentOnTimeUp()
-    }
-
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = "Осталось: $timeLeft сек",
-            fontSize = 26.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (timeLeft <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-        )
-
-        Card(
-            modifier = Modifier.fillMaxWidth().height(220.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(16.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = word.category.title.uppercase(),
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = word.text,
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            OutlinedButton(
-                onClick = onSkip,
-                modifier = Modifier.weight(1f).height(64.dp)
-            ) {
-                Text("Пропустить", fontSize = 18.sp, maxLines = 1, softWrap = false)
-            }
-            Button(
-                onClick = onGuessed,
-                modifier = Modifier.weight(1f).height(64.dp)
-            ) {
-                Text("Угадано!", fontSize = 18.sp)
-            }
-        }
-    }
-}
-
-private fun playTickSound() {
-    try {
-        ToneGenerator(AudioManager.STREAM_ALARM, 70).startTone(ToneGenerator.TONE_PROP_BEEP, 80)
-    } catch (_: Exception) { }
-}
-
-private fun playGuessedSound() {
-    try {
-        ToneGenerator(AudioManager.STREAM_MUSIC, 85).startTone(ToneGenerator.TONE_PROP_ACK, 150)
-    } catch (_: Exception) { }
-}
-
-private fun playSkipSound() {
-    try {
-        ToneGenerator(AudioManager.STREAM_MUSIC, 85).startTone(ToneGenerator.TONE_PROP_NACK, 180)
-    } catch (_: Exception) { }
-}
-
-private fun triggerEndRoundFeedback(context: Context) {
-    try {
-        ToneGenerator(AudioManager.STREAM_ALARM, 100).startTone(ToneGenerator.TONE_PROP_BEEP2, 500)
-        val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-        vibrator?.vibrate(VibrationEffect.createOneShot(400, VibrationEffect.DEFAULT_AMPLITUDE))
-    } catch (_: Exception) { }
-}
+    var userPaused by remember { mutableStateOf(false) }
